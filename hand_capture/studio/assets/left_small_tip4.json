@@ -1,0 +1,183 @@
+{
+  "model": "left_small",
+  "finger": 4,
+  "source_parent": "thumb_L2",
+  "orientation": "upright, front FSR faces viewer",
+  "zones": [
+    {
+      "physical": 0,
+      "raw_channel": 1,
+      "name": "Left-up",
+      "center": [
+        0.219044813111343,
+        0.5334428462176765
+      ],
+      "radius": [
+        0.21,
+        0.17
+      ],
+      "urdf_center_m": [
+        0.04747,
+        0.01988,
+        -0.00874
+      ],
+      "normal_xy": [
+        -0.831470881407666,
+        -0.00011057085139095175
+      ],
+      "normal_toward_viewer": 0.5555683241691237
+    },
+    {
+      "physical": 1,
+      "raw_channel": 3,
+      "name": "Front",
+      "center": [
+        0.5418851437855597,
+        0.5259755413337727
+      ],
+      "radius": [
+        0.245,
+        0.18
+      ],
+      "urdf_center_m": [
+        0.04721,
+        0.02124,
+        -0.00106
+      ],
+      "normal_xy": [
+        -5.742932707320934e-17,
+        1.4388662473688942e-17
+      ],
+      "normal_toward_viewer": 1.0
+    },
+    {
+      "physical": 2,
+      "raw_channel": 4,
+      "name": "Right-up",
+      "center": [
+        0.864455679452774,
+        0.5333288001270853
+      ],
+      "radius": [
+        0.21,
+        0.17
+      ],
+      "urdf_center_m": [
+        0.04896,
+        0.01654,
+        0.00491
+      ],
+      "normal_xy": [
+        0.8314597698749739,
+        0.00011056937375464181
+      ],
+      "normal_toward_viewer": 0.5555849534757639
+    },
+    {
+      "physical": 3,
+      "raw_channel": 0,
+      "name": "Left-down",
+      "center": [
+        0.21758327383189785,
+        0.7970746859072605
+      ],
+      "radius": [
+        0.21,
+        0.17
+      ],
+      "urdf_center_m": [
+        0.03739,
+        0.01536,
+        -0.00879
+      ],
+      "normal_xy": [
+        -0.831470881407666,
+        -0.00011057085139095175
+      ],
+      "normal_toward_viewer": 0.5555683241691237
+    },
+    {
+      "physical": 4,
+      "raw_channel": 5,
+      "name": "Right-down",
+      "center": [
+        0.8660847853296125,
+        0.7971545149987667
+      ],
+      "radius": [
+        0.21,
+        0.17
+      ],
+      "urdf_center_m": [
+        0.03888,
+        0.012,
+        0.00494
+      ],
+      "normal_xy": [
+        0.8314597698749739,
+        0.00011056937375464181
+      ],
+      "normal_toward_viewer": 0.5555849534757639
+    },
+    {
+      "physical": 5,
+      "raw_channel": 2,
+      "name": "Top",
+      "center": [
+        0.5418406763147887,
+        0.3007943699246623
+      ],
+      "radius": [
+        0.29,
+        0.085
+      ],
+      "urdf_center_m": [
+        0.05591,
+        0.0216,
+        -0.00192
+      ],
+      "normal_xy": [
+        9.242106667503507e-05,
+        -0.7999521593463306
+      ],
+      "normal_toward_viewer": 0.6691340824360511
+    }
+  ],
+  "mapping": {
+    "version": "press-test-2026-11-16-v3",
+    "physical_order": [
+      "Left-up",
+      "Front",
+      "Right-up",
+      "Left-down",
+      "Right-down",
+      "Top"
+    ],
+    "physical_to_raw": [
+      1,
+      3,
+      4,
+      0,
+      5,
+      2
+    ],
+    "scope": "all five fingers; physical layout faces front sensor",
+    "previous_physical_to_raw": [
+      4,
+      5,
+      2,
+      3,
+      0,
+      1
+    ],
+    "observed_gui_slot": [
+      5,
+      3,
+      0,
+      4,
+      1,
+      2
+    ],
+    "correction": "actual press position -> previously illuminated GUI position; applied once to previous channel assignments"
+  }
+}

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "psyonic-ability-hand-observe"
+version = "0.1.0"
+description = "Record and visualize PSYONIC Ability Hand traffic from existing Python controllers"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = ["pyserial>=3.5", "numpy>=1.23", "matplotlib>=3.6", "Pillow>=9.2"]
+
+[project.optional-dependencies]
+gpu = ["moderngl>=5.8"]
+
+[project.urls]
+Repository = "https://github.com/uozyurt/psyonic_ability_hand_observe"
+
+[project.scripts]
+ability-hand-observe = "hand_capture.cli:main"
+
+[tool.setuptools]
+packages = ["hand_capture", "hand_capture.studio"]
+
+[tool.setuptools.package-data]
+hand_capture = ["hook/sitecustomize.py", "URDF/*.urdf", "URDF/models/*.STL", "studio/assets/*.png", "studio/assets/*.json"]
