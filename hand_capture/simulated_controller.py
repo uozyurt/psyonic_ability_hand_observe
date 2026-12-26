@@ -19,9 +19,9 @@ def packet(step):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not re.fullmatch(r"/dev/pts/[0-9]+", sys.argv[1]):
+    if len(sys.argv) != 2 or not re.fullmatch(r"/dev/(?:pts/[0-9]+|ttys[0-9]+)", sys.argv[1]):
         raise SystemExit("Run python -m hand_capture.demo instead.")
-    with serial.Serial(sys.argv[1], 460800, timeout=1) as link:
+    with serial.Serial(sys.argv[1], 115200, timeout=1) as link:
         for step in range(800):
             link.write(packet(step))
             if link.read() != b"~" or not link.read_until(b"~").endswith(b"~"):

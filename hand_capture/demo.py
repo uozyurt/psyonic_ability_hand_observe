@@ -1,4 +1,4 @@
-"""Run the actual recorder on a private Linux pseudo-terminal, without a hand."""
+"""Run the actual recorder on a private POSIX pseudo-terminal, without a hand."""
 
 import argparse
 import math
@@ -73,7 +73,7 @@ def main():
                 "--port",
                 port,
                 "--baseline-baud",
-                "460800",
+                "115200",
                 "--no-health",
                 str(script),
                 port,

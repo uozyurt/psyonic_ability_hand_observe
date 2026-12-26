@@ -21,7 +21,12 @@ class TestDemo(unittest.TestCase):
                 timeout=90,
             )
             (folder,) = Path(output).iterdir()
-            info = json.loads((folder / "session.json").read_text())
+            names = {p.name for p in folder.rglob("*") if p.is_file()}
+            self.assertEqual(names, {"session.json", "gui_stats.json", "traffic.bin"})
+            target = Path(output) / "offline"
+            from hand_capture.storage import offline
+            offline(["--export", str(folder), "-o", str(target)])
+            info = json.loads((target / "session.json").read_text())
             stats = json.loads((folder / "gui_stats.json").read_text())
             self.assertEqual(info["tx"], 800)
             self.assertEqual(info["valid_replies"], 800)
@@ -30,4 +35,4 @@ class TestDemo(unittest.TestCase):
             self.assertTrue(all(info["baseline"]["adc_count"]))
             self.assertGreater(stats["frames"], 0)
             self.assertEqual(stats["errors"], 0)
-            self.assertTrue((folder / "report.pdf").exists())
+            self.assertFalse((folder / "report.pdf").exists())

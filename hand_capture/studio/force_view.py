@@ -47,29 +47,37 @@ class ForceView(ttk.Frame):
         if getattr(self, "_side_key", None) == key:
             return self._side_layout
         heading, label, number = (
-            self.fonts[k].copy() for k in ("heading", "small", "mono")
+            self.fonts[k] for k in ("heading", "small", "mono")
         )
         cell = width / 5
         shared = cell < max(145, abs(self.fonts["mono"].cget("size")) * 8)
-        digits = "4095"
         pad = max(2, min(8, round(cell * 0.028)))
-        # Measure using the actual fonts. Leave at least 40% of each group for the mesh.
-        size = min(abs(self.fonts["mono"].cget("size")), int((height - 10) / 9))
+        # Use metrics of the already loaded base fonts once. Realizing the
+        # whole font set at every candidate pixel size can stall Xft on HiDPI.
+        base = abs(number.cget("size"))
+        site_em = label.measure("Front") / abs(label.cget("size"))
+        digit_em = number.measure("4095") / base
+        size = min(base, int((height - 10) / 9))
         for px in range(max(8, size), 7, -1):
-            label.configure(size=-max(8, round(px * 0.85)))
-            number.configure(size=-px)
-            key_width = max(map(label.measure, SHORT_NAMES)) + 2 * pad
+            site_px = max(8, round(px * .85))
+            key_width = math.ceil(site_em * site_px) + 4 + 2 * pad
             legend = key_width if shared else 0
             cell = (width - legend) / 5
-            free = (
-                cell - number.measure(digits) - 3 * pad - (0 if shared else key_width)
-            )
-            if free >= 0.40 * cell:
+            free = cell - math.ceil(digit_em * px) - 4 - 3 * pad - (0 if shared else key_width)
+            if free >= .40 * cell:
                 break
+        if px != base:
+            number = number.copy()
+            number.configure(size=-px)
+        if site_px != abs(label.cget("size")):
+            label = label.copy()
+            label.configure(size=-site_px)
         title_px = min(
             abs(self.fonts["heading"].cget("size")), int(cell / 4.4), int(height / 7)
         )
-        heading.configure(size=-max(8, title_px))
+        if title_px != abs(heading.cget("size")):
+            heading = heading.copy()
+            heading.configure(size=-max(8, title_px))
         header = heading.metrics("linespace") + 8
         body = max(6, height - header - 4)
         iw = max(3, int(min(free, body * 500 / 850)))

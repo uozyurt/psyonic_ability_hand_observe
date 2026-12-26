@@ -21,6 +21,24 @@ def packet(body):
 
 
 class TestRecord(unittest.TestCase):
+    def offline(self, run, baseline=False):
+        expected = {"traffic.bin", "session.json"}
+        if baseline:
+            expected.add("baseline/traffic.bin")
+
+        def snapshot():
+            return {str(p.relative_to(run)): p.read_bytes() for p in run.rglob("*") if p.is_file()}
+
+        original = snapshot()
+        self.assertEqual(set(original), expected)
+        output = run.parent.parent / "exported"
+        subprocess.run([sys.executable, str(CLI), "--export", str(run), "-o", str(output)],
+                       check=True, timeout=20)
+        self.assertEqual(snapshot(), original)
+        self.assertFalse(any(output.rglob("*.png")))
+        self.assertFalse(any(output.rglob("*.pdf")))
+        return output
+
     def test_traffic(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -45,7 +63,7 @@ class TestRecord(unittest.TestCase):
             script.write_text(f"""
 import os, serial, sys
 assert sys.argv[1:] == ['--output', 'script arg']
-with serial.Serial({port!r}, 460800, timeout=1) as s:
+with serial.Serial({port!r}, 115200, timeout=1) as s:
     tx={b"".join(tx)!r}
     rx={b"".join(rx)!r}
     assert s.write(data=tx[:4]) == 4
@@ -76,6 +94,7 @@ sys.exit(7)
             self.assertEqual(os.read(master, 4096), b"".join(tx))
             self.assertFalse(select.select([master], [], [], 0)[0])
             (run,) = (root / "logs").iterdir()
+            run = self.offline(run)
             for name, expected in [("tx", tx), ("rx", rx)]:
                 with (run / (name + ".csv")).open() as f:
                     self.assertEqual(
@@ -98,7 +117,7 @@ sys.exit(7)
                 {"position": 2, "velocity": 1, "current": 1, "duty": 1},
             )
             self.assertEqual(info["valid_replies"], 3)
-            self.assertTrue((run / "report.pdf").is_file())
+            self.assertFalse((run / "report.pdf").exists())
 
     def test_without_serial(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -169,7 +188,7 @@ sys.exit(7)
                         "--port",
                         port,
                         "--baseline-baud",
-                        "460800",
+                        "115200",
                         "-o",
                         "logs",
                         "idle.py",
@@ -182,6 +201,7 @@ sys.exit(7)
                 stop.set()
                 thread.join()
             (run,) = (root / "logs").iterdir()
+            run = self.offline(run, baseline=True)
             info = json.loads((run / "session.json").read_text())
             base = info["baseline"]
             self.assertEqual(set(polls), {160, 161})

@@ -12,20 +12,26 @@ import time
 from pathlib import Path
 
 from hand_capture.baseline import capture
-from hand_capture.export import export
+from hand_capture.storage import finish, offline, save_session, summary
 
 # isort: split
 from hand_capture.studio.runtime_paths import endpoints
+from hand_capture.studio.port_access import aliases, choose_port, usb_port
 
 CAPTURE = Path(__file__).resolve().parent
 
 
 def arguments(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+        epilog="Offline only: --export RUN -o NEW_DIRECTORY [--report]")
     parser.add_argument(
         "--gui",
         action="store_true",
         help="show passive Observe, wait for its first draw, then wait 1 s",
+    )
+    parser.add_argument(
+        "--fps", type=int, default=30, metavar="1-60", choices=range(1, 61),
+        help="maximum live display refresh rate (default 30), independent of capture",
     )
     parser.add_argument(
         "-o",
@@ -67,15 +73,7 @@ def arguments(argv=None):
 
 
 def serial_port(args):
-    override = args.port or os.getenv("ABILITY_HAND_PORT")
-    if override:
-        return os.path.realpath(os.path.expanduser(override))
-    devices = [*Path("/dev").glob("ttyUSB*"), *Path("/dev").glob("ttyACM*")]
-    if len(devices) > 1:
-        raise SystemExit(
-            "Multiple serial devices found. Select the hand with --port before the script name."
-        )
-    return str(devices[0]) if devices else "/dev/ttyUSB0"
+    return choose_port(args.port or os.getenv("ABILITY_HAND_PORT"))
 
 
 def open_window(folder, args):
@@ -86,6 +84,7 @@ def open_window(folder, args):
             str(folder),
             args.script,
             args.model,
+            str(args.fps),
         ],
         start_new_session=True,
     )
@@ -107,6 +106,9 @@ def open_window(folder, args):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--export"]:
+        return offline(argv)
     args = arguments(argv)
     port = serial_port(args)
     folder = args.output.expanduser().resolve() / (
@@ -121,7 +123,7 @@ def main(argv=None):
         filter(None, [str(CAPTURE / "hook"), env.get("PYTHONPATH")])
     )
     env["AH_CAPTURE_RUN"] = str(folder)
-    env["AH_CAPTURE_PORTS"] = os.pathsep.join([port, str(endpoints(port)["control"])])
+    env["AH_CAPTURE_PORTS"] = os.pathsep.join([*aliases(port), str(endpoints(port)["control"])])
     command = [
         sys.executable,
         *(["-m"] if args.module else []),
@@ -135,13 +137,14 @@ def main(argv=None):
         "port": port,
         "model": args.model,
         "gui": args.gui,
+        "fps_limit": args.fps if args.gui else None,
         "capture_start_ns": time.monotonic_ns(),
         "utc": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
     window = health = None
     with (folder / "health.jsonl").open("w", buffering=1) as events:
         try:
-            if not args.no_health and port.startswith(("/dev/ttyUSB", "/dev/ttyACM")):
+            if sys.platform.startswith("linux") and not args.no_health and usb_port(port):
                 from hand_capture.studio.hand_health import HealthClient
 
                 health = HealthClient(
@@ -162,7 +165,7 @@ def main(argv=None):
                     "Observe closed during baseline. Experiment cancelled."
                 )
             info["start_ns"] = time.monotonic_ns()
-            (folder / "session.json").write_text(json.dumps(info, indent=2) + "\n")
+            save_session(folder, info)
             child = subprocess.Popen(command, env=env)
 
             # Terminal Ctrl+C reaches both processes. Give the child time to run
@@ -177,11 +180,14 @@ def main(argv=None):
                             pass
                     child.send_signal(sig)
 
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(sig, forward)
-            while child.poll() is None:
-                time.sleep(0.025)
-            info["returncode"] = child.returncode
+            saved = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
+            try:
+                while child.poll() is None:
+                    time.sleep(0.025)
+                info["returncode"] = child.returncode
+            finally:
+                for sig, handler in saved.items():
+                    signal.signal(sig, handler)
         finally:
             info["end_ns"] = time.monotonic_ns()
             (folder / "finished").touch()
@@ -194,29 +200,14 @@ def main(argv=None):
                 except subprocess.TimeoutExpired:
                     window.terminate()
                     window.wait()
-    info["capture_backend"] = "C++" if (folder / "native").exists() else "Python"
-    export(folder, info)
-    baseline = info["baseline"]
-    if baseline["source"]:
-        pre = folder / "baseline"
-        with (pre / "health.jsonl").open("w") as dest:
-            for line in (folder / "health.jsonl").read_text().splitlines():
-                if json.loads(line)["timestamp_monotonic_ns"] <= baseline["end_ns"]:
-                    print(line, file=dest)
-        export(
-            pre,
-            dict(
-                script="Baseline", capture_start_ns=info["capture_start_ns"], **baseline
-            ),
-            render=False,
-        )
+            finish(folder, info)
+    stats = summary(folder)
     print(
-        f"Saved {info.get('tx', 0):,} commands, {info['valid_replies']:,} replies and "
-        f"{info['temperature_samples']} health samples to {folder}",
+        f"Recorded {stats['tx']:,} commands and {stats['valid_replies']:,} replies in {folder}",
         flush=True,
     )
     if (folder / "capture.error").exists() or any(
-        info.get(key)
+        stats.get(key)
         for key in (
             "unparsed_tail_bytes",
             "short_writes",
@@ -225,10 +216,10 @@ def main(argv=None):
         )
     ):
         print(
-            "Incomplete traffic log. Check capture.error and session.json.",
+            "Incomplete traffic log. Check capture.error and the raw log.",
             file=sys.stderr,
         )
-    if not info.get("tx") and not info.get("rx"):
+    if not stats.get("tx") and not stats.get("rx"):
         print(
             "No framed traffic captured. Check the selected port and pySerial usage.",
             file=sys.stderr,

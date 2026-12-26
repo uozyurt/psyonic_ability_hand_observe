@@ -30,16 +30,17 @@ UNITS = [mode[1] for mode in MODES.values()]
 EMPTY = [None] * 6
 
 
-def export(folder, info, *, render=True):
+def export(folder, info, *, output, render=False, health_path=None):
     decoder = Decoder()
     codes = Counter()
     speeds = defaultdict(Speed)
     tx_seq = {}
     estimates = 0
     sent, measured = array("d"), array("d")
-    health = [
-        json.loads(s) for s in (folder / "health.jsonl").read_text().splitlines() if s
-    ]
+    health_path = health_path or folder / "health.jsonl"
+    health = []
+    if health_path.exists():
+        health = [json.loads(s) for s in health_path.read_text().splitlines() if s]
     # The shared BLE service may deliver its cached snapshot at connection.
     # Keep that raw event but don't count it as a new observation.
     health = [
@@ -54,7 +55,7 @@ def export(folder, info, *, render=True):
     with ExitStack() as stack:
 
         def table(file, header):
-            path = folder / file
+            path = output / file
             f = (
                 stack.enter_context(gzip.open(path, "wt", newline="", compresslevel=2))
                 if file.endswith(".gz")
@@ -106,7 +107,7 @@ def export(folder, info, *, render=True):
             ],
         )
         source = stack.enter_context((folder / "traffic.bin").open("rb"))
-        streams = stack.enter_context((folder / "io.csv").open("w", newline=""))
+        streams = stack.enter_context((output / "io.csv").open("w", newline=""))
         io = csv.writer(streams)
         io.writerow(["stream", "start_ns", "return_ns", "operation", "data_hex"])
         from .traffic import records
@@ -202,9 +203,9 @@ def export(folder, info, *, render=True):
         gear_ratios=GEAR_RATIOS,
         motor_nm_per_amp=MOTOR_NM_PER_AMP,
     )
-    (folder / "session.json").write_text(json.dumps(info, indent=2) + "\n")
+    (output / "session.json").write_text(json.dumps(info, indent=2) + "\n")
     if render and (sent or measured):
-        plots(folder, info, sent, measured, health)
+        plots(output, info, sent, measured, health)
 
 
 def plots(folder, info, tx, rx, health):
@@ -256,7 +257,6 @@ def plots(folder, info, tx, rx, health):
         for ax in fig.axes:
             if ax.axison and ax.has_data():
                 ax.axhline(0, lw=1.05, color="#506577", zorder=1.8)
-        fig.savefig(folder / (name + ".png"), dpi=128)
         pdf.savefig(fig)
         plt.close(fig)
 

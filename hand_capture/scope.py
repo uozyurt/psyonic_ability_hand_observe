@@ -80,6 +80,18 @@ class Scope:
         self.times.append(t)
         self.masks.append(mask)
 
+    def prune(self, cutoff):
+        """Bound live memory, retaining the command in force at the left edge."""
+        n = bisect_left(self.times, cutoff)
+        if n:
+            del self.times[:n]
+            del self.data[:n]
+            del self.masks[:n]
+        m = bisect_right(self.sent, cutoff) - 1
+        if m > 0:
+            del self.sent[:m]
+            del self.refs[:m]
+
     def drain(self):
         while self.events:
             t, event = self.events.popleft()
@@ -343,16 +355,21 @@ class Scope:
                         if edge_labels:
                             part = pixels[lo:hi]
                             if len(part) > 64:
-                                # Keep endpoints and all changes of direction.
-                                d = np.diff(part, axis=0)
-                                keep = np.any(d[1:] != d[:-1], axis=1)
-                                part = part[np.r_[True, keep, True]]
+                                # Elide horizontal runs and redundant vertical
+                                # pixels. Always preserve local extrema and ends.
+                                delta = np.diff(part[:, 1])
+                                keep = np.empty(len(part), dtype=bool)
+                                keep[0] = keep[-1] = True
+                                keep[1:-1] = (delta[:-1] != 0) | (delta[1:] != 0)
+                                keep[1:-1] &= (part[2:, 0] != part[:-2, 0]) | (
+                                    np.sign(delta[:-1]) != np.sign(delta[1:]))
+                                part = part[keep]
                             points = part.ravel().tolist()
                         else:
                             points = (
                                 np.column_stack((x[lo:hi], y[lo:hi])).ravel().tolist()
                             )
-                        canvas.create_line(*points, fill=tint, width=2, tags="trace")
+                        canvas.create_line(*points, fill=tint, width=1 if edge_labels and len(points) > 400 else 2, tags="trace")
                 used = []
                 for k in sorted(dots, key=lambda k: -abs(series[k])):
                     tint = RED if stalled[k] else color

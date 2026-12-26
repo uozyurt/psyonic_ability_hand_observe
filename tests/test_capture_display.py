@@ -27,6 +27,10 @@ class CaptureDisplayTests(unittest.TestCase):
             window = MagicMock()
             window.folder = Path(tmp)
             window.frame_times = []
+            window.timing = None
+            window.fps = 30
+            window.finishing = False
+            window.winfo_viewable.return_value = True
             window.stats = {"errors": 0, "frames": 0}
             window.draw_frame.side_effect = [ValueError("bad frame"), None]
             Window.tick(window)
@@ -35,6 +39,36 @@ class CaptureDisplayTests(unittest.TestCase):
             Window.tick(window)
             self.assertEqual(window.stats, {"errors": 1, "frames": 1})
             self.assertEqual(window.after.call_count, 2)
+            window.update_idletasks.assert_called_once()
+            self.assertGreaterEqual(window.after.call_args.args[0], 4)
+
+    def test_low_fps_drains_data_between_paints(self):
+        import time
+
+        window = MagicMock()
+        window.folder.__truediv__.return_value.exists.return_value = False
+        due = time.monotonic() + 1
+        Window.between_frames(window, due)
+        window.read.assert_called_once()
+        window.draw_frame.assert_not_called()
+        window.after.assert_called_once_with(25, window.between_frames, due)
+
+    def test_pruning_keeps_command_in_effect_and_aligned_samples(self):
+        scope = Scope()
+        scope.sent = [0., 4., 8.]
+        scope.refs = [1, 2, 3]
+        scope.times = [1., 3., 6., 9.]
+        scope.data = [11, 12, 13, 14]
+        scope.masks = [0, 0, 1, 2]
+        scope.prune(6.)
+        self.assertEqual(scope.sent, [4., 8.])
+        self.assertEqual(scope.refs, [2, 3])
+        self.assertEqual(scope.times, [6., 9.])
+        self.assertEqual(scope.data, [13, 14])
+        self.assertEqual(scope.masks, [1, 2])
+        scope.prune(30.)
+        self.assertEqual(scope.refs, [3])
+        self.assertFalse(scope.times)
 
     def test_color_follows_sensor_fraction(self):
         self.assertEqual(adc_color(None), adc_color(0))

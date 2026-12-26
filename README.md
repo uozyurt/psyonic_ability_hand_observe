@@ -8,7 +8,7 @@ Run your existing **Python + pySerial** hand controller with a live, read-only d
 
 ## Install and try it
 
-Use Linux and Python 3.10 or later. Activate the **same environment as your controller**. For the GUI you need a display and Tk. On Ubuntu with system Python, install `python3-tk` if `python -m tkinter` fails.
+Use Python 3.10 or later on Linux or macOS. Activate the **same environment as your controller**. For the GUI you need a display and Tk. On Ubuntu with system Python, install `python3-tk` if `python -m tkinter` fails.
 
 ```bash
 python -m pip install git+https://github.com/uozyurt/psyonic_ability_hand_observe.git
@@ -16,6 +16,32 @@ python -m hand_capture.demo --gui
 ```
 
 The demo creates a private pseudo-terminal, collects one second of baseline readings, then sends 800 simulated position commands. Expect **800 commands and 800 replies** plus a separate baseline. It never uses a physical hand. Omit `--gui` to test headless recording.
+
+### macOS
+
+Install in the same Python environment as your controller. Check the Tk window with
+`python -m tkinter` and close it before the demo. If Tk is missing, use a Python
+distribution with Tk support. The serial recorder also runs without the GUI.
+
+```bash
+python -m serial.tools.list_ports -v
+python -m hand_capture.demo --gui
+```
+
+Use your adapter’s callout path, such as `/dev/cu.SLAB_USBtoUART` or
+`/dev/cu.usbserial-0001`. If multiple USB serial devices are present, choose
+the hand explicitly. A controller opening the paired `/dev/tty.*` path is
+recorded too. The wrapper never changes the controller's own port argument.
+
+```bash
+PORT=/dev/cu.SLAB_USBtoUART
+ability-hand-observe --gui --port "$PORT" --no-baseline controller.py --port "$PORT"
+```
+
+The private demo uses a virtual serial port. The default renderer works without
+EGL. The optional BlueZ battery and temperature service is Linux-only. On a Mac,
+telemetry comes from the serial packets. To enable the one-second tactile
+baseline on an idle device, specify the actual baud with `--baseline-baud`.
 
 ## Wrap your controller
 
@@ -31,11 +57,12 @@ ability-hand-observe --gui --port /dev/ttyUSB0 --no-baseline --no-health control
 
 The first `--port` selects traffic for the observer. The second belongs to the example controller. If your controller sets its own port internally, omit the second one. With one USB/ACM serial port, Observe can usually select it automatically.
 
-**Running the wrapper runs your controller**, including any motion it commands. The GUI has no motor controls. Closing it leaves the controller and recording running. Use your controller's usual shutdown procedure and let the terminal finish exporting.
+**Running the wrapper runs your controller**, including any motion it commands. The GUI has no motor controls. Closing it leaves the controller and recording running. Use your controller's usual shutdown procedure and let the recorder finish closing the log.
 
 | Use case | Command |
 | --- | --- |
 | Record with no window | `ability-hand-observe controller.py` |
+| Lower display load | `ability-hand-observe --gui --fps 20 controller.py` |
 | Record a module | `ability-hand-observe --gui -m my_package.controller --trial 7` |
 | Choose the output directory and hand model | `ability-hand-observe --gui -o ~/runs --model left_large controller.py` |
 | Collect an idle baseline for tactile arrows | `ability-hand-observe --gui --port /dev/ttyUSB0 --baseline-baud 460800 controller.py` |
@@ -44,9 +71,18 @@ For the last example, use the **actual baud rate** and an idle hand on a free po
 
 ## What you get
 
-Open `ability_hand_recordings/<timestamp>_<script>/report.pdf` under the directory where you launched the command. Each run also saves raw serial operations, decoded commands and replies, joint telemetry, motor flags, available FSR readings and session diagnostics. See the [field guide](docs/recording.md) for CSV schemas, command deltas, stall warnings, baseline behavior and Bluetooth support.
+Each session in `ability_hand_recordings/<timestamp>_<script>/` keeps timestamped serial traffic, session details and any measured baseline, Bluetooth events or GUI performance data. The dashboard renders live. Observe saves no webcam footage, screenshots, plots or decoded tables by default.
+
+To decode an existing recording into a new directory, run the following with your session path. Add `--report` for a PDF.
+
+```bash
+ability-hand-observe --export ./ability_hand_recordings/RUN_NAME -o ./decoded
+```
+
+See the [field guide](docs/recording.md) for the CSV schemas and available measurements.
 
 - The controller remains the serial owner during execution. The recorder observes pySerial reads and writes through a child-only startup hook. The GUI reads the growing file in a separate process. Logging adds some processing and disk I/O.
+- The live window defaults to a 30 fps ceiling. Use `--fps 1` through `--fps 60` before the controller name. This controls rendering only. Raw capture and exports retain the full stream. The viewer keeps a rolling five-second plot with a short history margin and lets Tk paint before scheduling the next frame.
 - Feedback depends on the reply mode your controller requests. Estimated motor torque comes from current. Temperature and battery require a configured Studio Bluetooth association.
 - Native C++ serial drivers, direct file descriptor I/O, remote controllers and Python invocations that skip the startup hook are outside this capture path. An optional C++ extension accelerates logging for Python controllers.
 - Review recordings before sharing them. They contain raw traffic, file paths and potentially device details. Nothing is uploaded by Observe.
@@ -67,3 +103,15 @@ The source checkout also supports `python /path/to/psyonic_ability_hand_observe/
 ## Credits
 
 Independent project for use with the [PSYONIC Ability Hand API](https://github.com/psyonicinc/ability-hand-api). Hand models and meshes are from [PSYONIC's URDF directory](https://github.com/psyonicinc/ability-hand-api/tree/34c9a9324d3739d976e6de441e56ccefafd0000b/URDF). The fingertip illustrations are derived from those models. See [LICENSE](LICENSE).
+
+### Measuring viewer performance
+
+Set `AH_OBSERVE_TIMING=1` with `--gui` to log each viewer update to `gui_frames.csv` in the run directory. The columns are monotonic time and viewer process CPU time in nanoseconds, displayed TX and RX counts, and visibility. Divide the change in CPU time by elapsed monotonic time to get utilization in cores. Use the first and last serial writes to exclude startup and export. Measure communication from the captured traffic. The displayed counters can lag behind it.
+
+**Gaps in live data** — During the handoff from baseline capture to the
+wrapped process, Observe shows script startup time and GUI frame rate.
+After an API exit, the controller may intentionally stop requesting feedback.
+The dashboard reports the wait and keeps scrolling until replies resume.
+Observe does not send keepalives to fill these gaps. Compare timestamps
+in `gui_frames.csv` (with timing enabled) and `io.csv` to distinguish
+a delayed repaint from a period without serial traffic.

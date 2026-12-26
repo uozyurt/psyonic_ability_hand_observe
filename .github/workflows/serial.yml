@@ -1,0 +1,32 @@
+name: Python recorder
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  serial:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install .
+      - run: python -m unittest discover -s tests -v
+      - name: Installed package and virtual port
+        working-directory: ${{ runner.temp }}
+        run: |
+          ability-hand-observe --help
+          python -m hand_capture.demo
+      - name: Verify native Tk display
+        if: runner.os == 'macOS'
+        run: OBSERVE_GUI_TEST=1 python -m unittest tests.test_demo
+      - name: Verify live Tk display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth
+          OBSERVE_GUI_TEST=1 xvfb-run -a python -m unittest tests.test_demo

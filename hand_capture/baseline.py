@@ -8,7 +8,7 @@ from contextlib import ExitStack
 
 from hand_capture.studio.framing import FrameDecoder
 from hand_capture.studio.hand_health import association_path
-from hand_capture.studio.port_access import ensure_port_available
+from hand_capture.studio.port_access import ensure_port_available, usb_port
 from hand_capture.studio.runtime_paths import read_info
 from hand_capture.studio.telemetry import decode_frame
 
@@ -73,7 +73,7 @@ def capture(folder, port, args):
         if hub:
             source = "studio"
         elif args.baseline_baud or (
-            port.startswith(("/dev/ttyUSB", "/dev/ttyACM"))
+            usb_port(port)
             and association_path(port, args.model).is_file()
         ):
             source = "idle"

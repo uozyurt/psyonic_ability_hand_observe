@@ -18,10 +18,10 @@ requests, then closes it before starting the script. Start with an idle hand.
 For a standalone setup, explicitly select the port and baud rate with `--port /dev/ttyUSB0 --baseline-baud 460800` if appropriate for your hand. Unrecognized ports without a running
 hub get no automatic polls. Use `--no-baseline` to skip pre-script sampling.
 
-* `baseline/` contains separate raw and decoded files with the same columns as
+* `baseline/` contains a separate raw log in the same format as
   the script data. Use the monotonic timestamps to align them. The Studio
   baseline stores frames reconstructed from the hub's decoded sample events.
-* `baseline.json` records the window, source and 30 means in device channel order.
+* `session.json` records the window and source. The live viewer uses a temporary baseline file. Offline decoding recalculates all 30 means from the log.
   The readouts and log retain raw ADC counts. Raw value colors (gray to red), fingertip arrows and 3D arrows
   use `(ADC − mean) / (4096 − mean)`, clipped to 0–1 separately for each site.
   This is a display scale, not a force calibration. Zero codes stay in the raw
@@ -71,8 +71,20 @@ the display rate does not change serial scheduling.
 
 ## Reading a run
 
-Start with `report.pdf`. The same figures are saved as `commands.png`,
-`telemetry.png` and `health.png` for runs with commands and feedback.
+Capture retains `traffic.bin`, `session.json` and any measured `baseline/traffic.bin`,
+Bluetooth events (`health.jsonl`) and GUI performance measurements (`gui_stats.json`,
+plus timing if enabled). GUI timing contains no images. Observe saves no webcam
+video, screenshots, plots or decoded tables during recording. A wrapped script
+still controls its own files.
+
+For offline tables, replace RUN with a session path and choose a new directory
+outside the session. Add `--report` for a PDF. This operation has no device access.
+
+```bash
+ability-hand-observe --export RUN -o ./decoded
+```
+
+The export contains the following files and a separate baseline export when available.
 
 | File | Contents |
 | --- | --- |
@@ -80,9 +92,8 @@ Start with `report.pdf`. The same figures are saved as `commands.png`,
 | `rx.csv` | Every valid inbound frame, including replies outside the telemetry formats |
 | `telemetry.csv.gz` | Each decoded reply with timestamps, joint counts and units, estimated motor torque, all eight status bits, touch channels, and available health data |
 | `fsr_adc.csv.gz` | All 30 raw ADC codes for each mode 0 or 1 frame, including zero codes, grouped by finger in wire order |
-| `health.jsonl` | Separate Studio Bluetooth events, including connection state and cached snapshots |
 | `session.json` | Timing, child exit code, counts, conversion factors and status histogram |
-| `traffic.bin`, `io.csv` | Original append log and readable copy of port opens, nonempty serial operations, short writes and write errors, including fragmented or malformed traffic |
+| `io.csv` | Readable copy of port opens, nonempty serial operations, short writes and write errors, including fragmented or malformed traffic |
 
 TX timestamps mark the start of the write that completed a packet. RX timestamps
 mark the return of the read that completed it. A batched read can give several
@@ -116,7 +127,7 @@ The capture covers bytes accepted by pySerial and returned to the script.
 It cannot see unread replies after close, prove physical execution or capture
 native code that bypasses pySerial. Python processes that skip site startup or
 ignore `PYTHONPATH` also bypass the hook. A run without captured frames produces
-a diagnostic and raw files. Keep the terminal open until export finishes.
+a diagnostic and raw files. Keep the terminal open until recording finishes.
 
 The recorder uses 620.606079 counts/A, gear ratios of 649.8 for flexion and 162.45 for thumb rotation, and 0.00149 N·m/A for estimated motor torque. Check the current scale against your hardware. The raw counts remain available for recalculation. Motor torque does not directly measure fingertip force.
 

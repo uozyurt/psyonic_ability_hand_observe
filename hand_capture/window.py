@@ -1,6 +1,7 @@
 """Read-only Observe layout. The only inputs are the growing capture files."""
 
 import json
+import os
 import queue
 import sys
 import threading
@@ -25,7 +26,7 @@ from hand_capture.studio.force_view import ForceView
 from hand_capture.studio.pose_view import PoseView
 from hand_capture.studio.sensor_map import physical_values
 
-from hand_capture.scope import COLORS, Scope
+from hand_capture.scope import COLORS, Scope, WINDOW
 
 BG, PANEL, LINE = "#0b1220", "#121e30", "#22354c"
 TEXT, MUTED, TEAL, WARN = "#e6eef9", "#adc2d8", "#64e3c7", "#ffb36b"
@@ -129,7 +130,28 @@ class PlotCanvas(tk.Canvas):
 
     def begin_frame(self):
         self.counts.clear()
-        self.delete("!label")
+        self.delete("!label&&!grid")
+
+    def create_line(self, *coords, **options):
+        tags = options.get("tags", ())
+        if tags not in ("guide", ("guide", "zero"), ()):
+            return super().create_line(*coords, **options)
+        key = ("grid", tags)
+        index = self.counts[key]
+        self.counts[key] += 1
+        previous = self.labels.get((key, index))
+        if previous is None:
+            labels = ("grid", tags) if isinstance(tags, str) else ("grid", *tags)
+            item = super().create_line(*coords, **dict(options, tags=labels))
+            self.tag_lower(item)
+        else:
+            item, old, old_opts = previous
+            if coords != old:
+                self.coords(item, *coords)
+            if options != old_opts:
+                self.itemconfigure(item, **options)
+        self.labels[key, index] = item, coords, options
+        return item
 
     def create_text(self, x, y, **options):
         tags = options.pop("tags", ())
@@ -157,9 +179,20 @@ class PlotCanvas(tk.Canvas):
 
 
 class Window(tk.Tk):
-    def __init__(self, folder, script, model):
+    def __init__(self, folder, script, model, fps=30):
         super().__init__()
         self.folder = folder
+        self.fps = int(fps)
+        self.timing = None
+        if os.getenv("AH_OBSERVE_TIMING") == "1":
+            self.timing = (folder / "gui_frames.csv").open("w")
+            self.timing.write("monotonic_ns,cpu_ns,tx,rx,visible\n")
+        self.plot_key = None
+        self.last_command = None
+        self.exit_time = None
+        self.wait_start = None
+        self.last_prune = 0.0
+        self.finishing = False
         self.rows = queue.Queue(maxsize=2048)
         self.stop_reader = threading.Event()
         self.reader = threading.Thread(
@@ -169,6 +202,7 @@ class Window(tk.Tk):
         )
         self.stats = {
             "frames": 0,
+            "fps_limit": self.fps,
             "errors": 0,
             "max_gap_ms": 0.0,
             "live_gap_ms": 0.0,
@@ -290,13 +324,19 @@ class Window(tk.Tk):
         self.status_layout = self.motor_layout = None
         self.sent = ""
         self.protocol("WM_DELETE_WINDOW", self.quit)
+        # Resolve layout before measuring the first plot. Otherwise Tk paints
+        # a 1x1 sensor panel and immediately rebuilds all resources at full size.
+        self.update_idletasks()
         self.reader.start()
         self.after(25, self.tick)
 
     def destroy(self):
+        self.stats.update(displayed_tx=self.tx, displayed_rx=self.rx)
         self.stop_reader.set()
         self.reader.join(timeout=0.25)
         self.health_file.close()
+        if self.timing:
+            self.timing.close()
         if self.pre_source:
             self.pre_source.close()
         (self.folder / "gui_stats.json").write_text(json.dumps(self.stats, indent=2))
@@ -353,6 +393,7 @@ class Window(tk.Tk):
                 if self.pre_source:
                     self.pre_source.close()
                 self.pre_done = True
+                self.wait_start = time.monotonic()
                 self.times.clear()
                 self.seen.clear()
                 self.values.clear()
@@ -361,6 +402,12 @@ class Window(tk.Tk):
         self.stats["max_queue"] = max(self.stats["max_queue"], self.rows.qsize())
         self.drain(self.pending_rows(), False)
         self.refresh_health()
+        now = time.monotonic()
+        while self.writes and self.writes[0] < now - 1:
+            self.writes.popleft()
+        if now - self.last_prune >= 1:
+            self.scope.prune(now - WINDOW - 0.25)
+            self.last_prune = now
 
     def pending_rows(self):
         deadline = time.monotonic() + 0.005
@@ -377,7 +424,14 @@ class Window(tk.Tk):
                 if baseline:
                     continue
                 self.tx += 1
+                if data[0] == "exit":
+                    self.exit_time = t
                 self.writes.append(t)
+                # Threaded controllers commonly write the same setpoint 500
+                # times per second. Totals and the on-disk log still count each.
+                if raw == self.last_command:
+                    continue
+                self.last_command = raw
                 name, unit, _counts, values = data
                 self.sent = (
                     f"Sent  0x{raw[1]:02X}   {name}   "
@@ -433,12 +487,6 @@ class Window(tk.Tk):
                 self.health_file.seek(pos)
                 break
             self.health = json.loads(line)
-        for group in [("times", "masks", "data"), ("sent", "refs")]:
-            items = getattr(self.scope, group[0])
-            if items and items[-1] - items[0] > 12:
-                n = max(0, bisect_left(items, items[-1] - 7) - 1)
-                for key in group:
-                    del getattr(self.scope, key)[:n]
 
     def draw_status(self, mask):
         c = self.status
@@ -525,7 +573,7 @@ class Window(tk.Tk):
         ]
         # Reserve a measured number of monospace characters per column.
         # Compact headers leave room even for signed four-digit speeds.
-        key = (w, h, self.font_size, estimate is not None)
+        key = (w, h, self.font_size)
         if key != self.motor_layout:
             self.motor_layout = key
             c.delete("all")
@@ -574,11 +622,17 @@ class Window(tk.Tk):
                         font=self.motor_font,
                         anchor="w" if not j else "e",
                     )
+                    if not i and j == 3:
+                        self.speed_heading = item
                     if i and j:
                         cells.append(item)
                 if i:
                     self.cells.append(cells)
             self.motor_cache = {}
+        speed_label = "Est °/s" if estimate is not None else "°/s"
+        if self.motor_cache.get(self.speed_heading) != speed_label:
+            c.itemconfigure(self.speed_heading, text=speed_label)
+            self.motor_cache[self.speed_heading] = speed_label
         for i, cells in enumerate(self.cells):
             bar = self.limit_bars[i]
             active = bool(mask and mask & (1 << i))
@@ -609,6 +663,14 @@ class Window(tk.Tk):
                 if self.rx:
                     self.stats["live_gap_ms"] = max(self.stats["live_gap_ms"], gap)
             self.draw_frame(started)
+            # Tk paints canvases on idle. Include presentation in the budget
+            # instead of continually queuing redraws ahead of the paint.
+            self.update_idletasks()
+            if self.timing:
+                self.timing.write(
+                    f"{time.monotonic_ns()},{time.process_time_ns()},"
+                    f"{self.tx},{self.rx},{int(self.winfo_viewable())}\n"
+                )
             self.stats["frames"] += 1
         except Exception:  # noqa: BLE001 - isolate each Tk frame and log the traceback
             self.stats["errors"] += 1
@@ -617,11 +679,34 @@ class Window(tk.Tk):
                     traceback.print_exc(file=log)
             self.state_label.config(text="Display error · retrying", fg=WARN)
         finally:
-            if (self.folder / "finished").exists():
-                self.after(400, self.quit)
+            if self.finishing:
+                self.after(340, self.quit)
+            elif (self.folder / "finished").exists():
+                # Give the decoder a final pass over the controller's last writes.
+                self.finishing = True
+                self.after(60, self.tick)
             else:
-                delay = round(1000 * (started + 1 / 60 - time.monotonic()))
-                self.after(max(1, delay), self.tick)
+                # Never spin on overdue redraws. Leave time for event handling
+                # and X11 presentation even if a large frame misses its budget.
+                work = time.monotonic() - started
+                delay = max(1 / self.fps - work, min(.010, work * .35), .004)
+                if not self.winfo_viewable():
+                    delay = max(delay, .08)
+                if delay > .05:
+                    self.after(25, self.between_frames, time.monotonic() + delay)
+                else:
+                    self.after(round(delay * 1000), self.tick)
+
+    def between_frames(self, due):
+        # Low FPS and minimized windows should not fall behind the serial log.
+        try:
+            self.read()
+        finally:
+            left = due - time.monotonic()
+            if left > .05 and not (self.folder / "finished").exists():
+                self.after(25, self.between_frames, due)
+            else:
+                self.after(max(1, min(50, round(left * 1000))), self.tick)
 
     def draw_frame(self, started):
         self.frame_times.append(started)
@@ -630,11 +715,20 @@ class Window(tk.Tk):
         fps = (len(self.frame_times) - 1) / max(0.001, started - self.frame_times[0])
         self.read()
         now = time.monotonic()
-        while self.writes and self.writes[0] < now - 1:
-            self.writes.popleft()
-        fresh = self.times and now - self.times[-1] < 0.5
+        if not self.winfo_viewable():
+            return
+        age = now - self.times[-1] if self.times else float("inf")
+        fresh = age < 0.12
         repeating = fresh and self.pre_done and self.times[-1] - self.changed_at > 0.30
-        if self.times:
+        if self.pre_done and self.exit_time is not None and not self.writes:
+            self.exit_time = None
+        if self.pre_done and self.wait_start and not self.times:
+            self.state_label.config(
+                text=f"Starting script · {now-self.wait_start:.1f} s · GUI {fps:.0f} fps", fg=WARN)
+        elif self.exit_time is not None and self.times and self.times[-1] < self.exit_time + .03 and age > .03:
+            self.state_label.config(
+                text=f"API exit · waiting {1000*age:.0f} ms · GUI {fps:.0f} fps", fg=WARN)
+        elif self.times:
             rate = (len(self.times) - 1) / max(0.001, self.times[-1] - self.times[0])
             tx_rate = (
                 (len(self.writes) - 1) / max(0.001, self.writes[-1] - self.writes[0])
@@ -646,7 +740,7 @@ class Window(tk.Tk):
             self.state_label.config(
                 text=f"● {state}   TX {tx_rate:.0f} Hz   RX {rate:.0f} Hz   GUI {fps:.0f} fps"
                 if fresh
-                else "Last readings · stale",
+                else f"No RX · {age:.2f} s · GUI {fps:.0f} fps",
                 fg=TEAL if fresh and not repeating else WARN,
             )
 
@@ -656,7 +750,7 @@ class Window(tk.Tk):
             else None
         )
         levels = physical_values(arrow_levels(adc, self.mean))
-        if self.times:
+        if "position_deg" in self.values:
             self.pose.update_pose(self.values["position_deg"], bool(fresh), levels)
         if not self.pre_done:
             self.state_label.config(text="● Baseline   1 s", fg=WARN)
@@ -674,6 +768,12 @@ class Window(tk.Tk):
                 {"monotonic_ns": time.monotonic_ns(), "mask": suspected}
             )
             self.last_mask = suspected
+        # Skip identical idle frames, but let stale traces scroll out of view.
+        key = (self.chart.winfo_width(), self.chart.winfo_height(), self.font_size)
+        if self.scope.times and now - self.scope.times[-1] <= WINDOW + .1:
+            key = None
+        if key is not None and key == self.plot_key:
+            return
         self.chart.begin_frame()
         self.scope.draw(
             self.chart,
@@ -684,6 +784,7 @@ class Window(tk.Tk):
             clear=False,
         )
         self.chart.end_frame()
+        self.plot_key = key
         self.chart.itemconfigure("ref2", width=2, dash=(5, 4))
         self.chart.tag_raise("ref2")
         ready = self.folder / "ready"
