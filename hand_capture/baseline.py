@@ -1,6 +1,7 @@
 """Read one idle second, release the input before running any user code."""
 
 import json
+import re
 import select
 import socket
 import time
@@ -97,7 +98,9 @@ def capture(folder, port, args):
                     port,
                     args.baseline_baud or 460800,
                     timeout=0.001,
-                    write_timeout=0.02,
+                    # The demo peer is scheduled by the OS on a private PTY.
+                    # macOS CI can take longer than one hardware write deadline.
+                    write_timeout=0.25 if re.fullmatch(r"/dev/(?:pts/[0-9]+|ttys[0-9]+)", str(port)) else 0.02,
                     exclusive=True,
                 )
             )
