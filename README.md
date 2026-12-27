@@ -67,7 +67,23 @@ The first `--port` selects traffic for the observer. The second belongs to the e
 | Choose the output directory and hand model | `ability-hand-observe --gui -o ~/runs --model left_large controller.py` |
 | Collect an idle baseline for tactile arrows | `ability-hand-observe --gui --port /dev/ttyUSB0 --baseline-baud 460800 controller.py` |
 
-For the last example, use the **actual baud rate** and an idle hand on a free port. This option sends status requests for one second and releases the port before your script starts. Without a baseline, the GUI still shows the raw tactile readings when available. The normalized arrows require a baseline. Automatic baseline sampling applies only to recognized Studio setups. Use `--no-baseline --no-health` to skip both pre-script polling and the optional Bluetooth connection.
+For the last example, use the **actual baud rate** and an idle hand on a free port. This option sends status requests for one second and releases the port before your script starts. Without a separate baseline, the GUI uses the first 0.4 seconds of incoming tactile samples as a display zero. Start with unloaded fingertips or press **Z** in Observe while unloaded to reset the relative colors and arrows. Press **G** to switch display gain between 8× (default for weak responses) and 1×. Raw ADC recordings stay unchanged. A possible stall is an inference from tracking history. The limit bitmap reports firmware torque limiting. Automatic baseline sampling applies only to recognized Studio setups. Use `--no-baseline --no-health` to skip both pre-script polling and the optional Bluetooth connection.
+
+## Reading the tactile display
+
+Each sensor shows its raw ADC count and a signed percentage. The percentage is
+`100 × gain × (reading − idle mean) / (4095 − idle mean)`, clipped to ±100%.
+**G** switches between 8× and 1×. **Z** starts a new unloaded baseline.
+Zero ADCs and missing or saturated baselines have no percentage. A negative
+value indicates a reading below the baseline. Red outlines follow the square
+root of positive pressure change so that light touches are easier to spot.
+These numbers describe ADC changes and do not measure force in newtons.
+
+The row below the fingertips shows just six limit bits. The thumb column splits
+into flexion (F) and rotation (R). A 1 indicates firmware limiting. A possible
+stall warning during torque control requires a limit bit, a stationary encoder
+and sustained current commands in the same direction. Observe never sends
+recovery commands.
 
 ## What you get
 

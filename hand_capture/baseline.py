@@ -5,6 +5,7 @@ import select
 import socket
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 from hand_capture.studio.framing import FrameDecoder
 from hand_capture.studio.hand_health import association_path
@@ -44,7 +45,7 @@ def hub_frames(endpoint, deadline):
                     )
 
 
-def idle_frames(link, deadline):
+def idle_frames(link, deadline, *, alternate=True):
     decoder = FrameDecoder()
     index = 0
     due = time.monotonic_ns()
@@ -52,7 +53,7 @@ def idle_frames(link, deadline):
         now = time.monotonic_ns()
         if now >= due and now + 4_000_000 < deadline:
             # Status requests only. Modes 0 and 1 both carry all 30 ADCs.
-            code = 0xA0 + index % 2
+            code = 0xA0 + (index % 2 if alternate else 0)
             packet = stuff(bytes([0x50, code, (-0x50 - code) & 255]))
             link.write(packet)
             yield now, b"W", packet
@@ -103,7 +104,13 @@ def capture(folder, port, args):
         # Port discovery can take over 100 ms. Start the clock only after setup.
         start = time.monotonic_ns()
         end = start + 1_000_000_000
-        rows = hub_frames(hub["socket"], end) if hub else idle_frames(link, end)
+        if hub:
+            rows = hub_frames(hub["socket"], end)
+        else:
+            # Match the compact controller's idle polls before it opens the port.
+            compact = Path(args.script).name == "exp_velocity_control_gui.py"
+            alternate = not compact or "--alternate-replies" in args.args
+            rows = idle_frames(link, end, alternate=alternate)
         stack.callback(rows.close)
         for stamp, kind, wire in rows:
             if not start <= stamp < end:

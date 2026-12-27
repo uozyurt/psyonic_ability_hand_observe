@@ -32,16 +32,20 @@ BG, PANEL, LINE = "#0b1220", "#121e30", "#22354c"
 TEXT, MUTED, TEAL, WARN = "#e6eef9", "#adc2d8", "#64e3c7", "#ffb36b"
 
 
-def arrow_levels(adc, means):
-    """Fraction of each sensor's remaining ADC range, in raw wire order."""
+def signed_levels(adc, means, gain=1):
+    """Signed display fractions, relative to each site's remaining 12-bit range."""
     if adc is None or means is None:
         return None
     return [
-        None
-        if not v or m is None or m >= 4096
-        else min(1.0, max(0.0, (v - m) / (4096 - m)))
+        None if not v or m is None or not 0 <= m < 4095
+        else min(1.0, max(-1.0, gain * (v - m) / (4095 - m)))
         for v, m in zip(adc, means, strict=True)
     ]
+
+
+def arrow_levels(adc, means, gain=1):
+    levels = signed_levels(adc, means, gain)
+    return None if levels is None else [None if x is None else max(0, x) for x in levels]
 
 
 def status_fields(mask):
@@ -52,7 +56,7 @@ def status_fields(mask):
         yield bit, name, value, state
 
 
-def possible_stalls(scope, now):
+def possible_stalls(scope, now, limited=0):
     """Display-only heuristic for sustained position errors on fresh feedback."""
     if not scope.sent or not scope.times or now - scope.times[-1] > 0.10:
         return 0
@@ -60,7 +64,8 @@ def possible_stalls(scope, now):
     if end - scope.sent[0] < 0.25 or scope.sent[-1] > now:
         return 0
     goal = scope.refs[-1][2, 0]
-    if not np.isfinite(goal).any():
+    current = scope.refs[-1][2, 2]
+    if not np.isfinite(goal).any() and not (limited and np.isfinite(current).any()):
         return 0
     start = max(0, bisect_right(scope.times, end - 0.25) - 1)
     stamps = scope.times[start:]
@@ -74,8 +79,15 @@ def possible_stalls(scope, now):
     first = bisect_right(scope.sent, stamps[0]) - 1
     if first < 0:
         return 0
-    goals = np.asarray(scope.refs[first:])[:, 2, 0]
     indices = np.searchsorted(scope.sent[first:], stamps, side="right") - 1
+    if not np.isfinite(goal).any():
+        # Reply 1 has no measured current. Report a possible torque stall only
+        # with sustained same-direction demand, a flat encoder and a limit bit.
+        requests = np.asarray(scope.refs[first:])[:, 2, 2][indices]
+        sustained = np.all(requests * np.sign(current) > 0, axis=0)
+        stalled = (high - low < .15) & sustained
+        return limited & sum(1 << int(j) for j in np.flatnonzero(stalled))
+    goals = np.asarray(scope.refs[first:])[:, 2, 0]
     error = goals[indices] - angles
     direction = np.sign(goal - angles[-1])
     load = samples[:, 2] * direction  # mA
@@ -91,10 +103,13 @@ def possible_stalls(scope, now):
     # A slowly moving finger can travel less than half a degree in 250 ms.
     # Only count near-flat readings for the smaller ramp offset.
     loaded = (lead > 1.1) & (load > 100) & ramp & (high - low < 0.05)
+    # A halted drive can draw very little current after the limit event.
+    flagged = (int(limited) & (1 << np.arange(6))) != 0
+    plateau = flagged & (high - low < 0.15) & (lead >= 0.5)
     stuck = (
         (high - low < 0.5)
         & np.all(lead > 0, axis=0)
-        & ((large | loaded).mean(axis=0) >= 0.8)
+        & ((large | loaded | plateau).mean(axis=0) >= 0.8)
     )
     return sum(1 << int(j) for j in np.flatnonzero(stuck))
 
@@ -269,13 +284,8 @@ class Window(tk.Tk):
         footer.pack(side="bottom", fill="x", padx=10, pady=4)
         self.sent_label = label(footer, "Sent  —", TEXT, "mono")
         self.sent_label.pack_configure(fill="x", expand=True)
-        label(
-            footer,
-            "Ctrl+C in terminal to interrupt",
-            MUTED,
-            "small",
-            "right",
-        )
+        self.zero_label = label(footer, "FSR zero pending", MUTED, "small", "right")
+        self.stall_label = label(footer, "", WARN, "small", "right")
 
         main = tk.Frame(self, bg=BG)
         main.pack(fill="both", expand=True, padx=6)
@@ -283,19 +293,24 @@ class Window(tk.Tk):
         self.sensors = tk.Frame(top, bg=PANEL)
         self.status = tk.Canvas(self.sensors, highlightthickness=0, bg="#192b40")
         self.status.pack(side="bottom", fill="x")
-        self.bit_name = self.fonts["body"].copy()
         self.bit_state = self.fonts["body"].copy()
         self.bit_state.configure(weight="bold")
         self.force = ForceView(self.sensors, self.fonts, model)
         self.force.pack(fill="both", expand=True)
         self.mean = None
+        self.zero_samples = []
+        self.display_gain = 8
+        self.bind("<KeyPress-g>", self.toggle_gain)
+        self.bind("<KeyPress-G>", self.toggle_gain)
+        self.bind("<KeyPress-z>", self.zero_display)
+        self.bind("<KeyPress-Z>", self.zero_display)
         self.pre_source = None
         self.pre_done = False
         self.motors = tk.Canvas(top, highlightthickness=0, bg=PANEL)
         self.pose = PoseView(top, self.fonts, model=model)
         self.pose.enable_button.master.pack_forget()
         self.pose.arrows.set(True)
-        self.pose.zoom = 1.0
+        self.pose.zoom = 1.03
         self.pose.normalized_arrows = True
         for event in self.pose.canvas.bind():
             if event != "<Configure>":
@@ -343,10 +358,10 @@ class Window(tk.Tk):
         super().destroy()
 
     def resize(self, event):
-        # Keep the pose viewport close to square even on ultra-wide displays.
+        # The wrist is upright. Reserve the extra horizontal space for tactile data.
         height = max(166, round(event.height * 0.272))
-        width = min(round(0.19 * event.width), round(0.94 * height))
-        sensor_width = round((event.width - width) * 0.54)
+        width = min(round(0.15 * event.width), round(0.69 * height))
+        sensor_width = round((event.width - width) * 0.64)
         self.top.place(x=0, y=0, relwidth=1, height=height)
         self.sensors.place(x=0, y=0, width=sensor_width - 4, relheight=1)
         self.motors.place(
@@ -357,20 +372,14 @@ class Window(tk.Tk):
         )
         self.pose.place(x=event.width - width, y=0, width=width, relheight=1)
         self.chart.place(x=0, y=height + 4, relwidth=1, relheight=1, height=-height - 4)
-        self.status.configure(height=max(31, round(height * 0.19)))
+        self.status.configure(height=max(17, round(height * 0.088)))
         size = max(10, min(26, int(min(event.width / 126, event.height / 68))))
         if self.font_size != size:
             self.font_size = size
             for key, f in self.fonts.items():
                 f.configure(size=-int(size * 1.28 if key == "heading" else size))
             self.force.invalidate()
-        # Fit the longest state including its raw bit, even at minimum width.
-        cell = (sensor_width - 4) / 7
-        for px in range(min(size, int(height * 0.065)), 6, -1):
-            self.bit_state.configure(size=-px)
-            if max(map(self.bit_state.measure, ("1 Limited", "0 Clear"))) <= cell - 4:
-                break
-        self.bit_name.configure(size=-px)
+        self.bit_state.configure(size=-max(9, round(size * .78)))
         title = self.script_name
         if self.fonts["body"].measure(title) > event.width * 0.18:
             title = title[: max(5, int(event.width * 0.21 / size) - 2)] + "…"
@@ -390,6 +399,7 @@ class Window(tk.Tk):
                     self.mean = json.loads((self.folder / "baseline.json").read_text())[
                         "adc_mean"
                     ]
+                    self.show_scale()
                 if self.pre_source:
                     self.pre_source.close()
                 self.pre_done = True
@@ -416,6 +426,35 @@ class Window(tk.Tk):
                 yield self.rows.get_nowait()
             except queue.Empty:
                 return
+
+    def toggle_gain(self, event=None):
+        self.display_gain = 1 if self.display_gain == 8 else 8
+        if self.mean is not None:
+            self.show_scale()
+
+    def show_scale(self):
+        self.zero_label.config(text=f"FSR ×{self.display_gain} · G scale · Z zero")
+
+    def zero_display(self, event=None):
+        """Reset only this view. Never send a poll or edit the recorded ADC."""
+        self.mean = None
+        self.zero_samples.clear()
+        self.zero_label.config(text="FSR zero pending")
+
+    def sample_zero(self, adc, t):
+        if self.mean is not None or adc is None or not any(adc):
+            return
+        self.zero_samples.append((t, adc))
+        if t - self.zero_samples[0][0] < 0.4:
+            return
+        samples = np.asarray([x for _, x in self.zero_samples])
+        self.mean = [float(np.mean(x[x > 0])) if np.any(x > 0) else None
+                     for x in samples.T]
+        self.zero_samples.clear()
+        self.show_scale()
+        self.stats.setdefault("display_zeros", []).append(
+            {"monotonic_ns": int(t * 1e9), "adc_mean": self.mean}
+        )
 
     def drain(self, rows, baseline):
         for kind, stream, ns, end, wire, raw, data in rows:
@@ -456,6 +495,7 @@ class Window(tk.Tk):
                 self.last = data
                 if not baseline:
                     self.rx += 1
+                    self.sample_zero(data.get("fsr_adc"), t)
                     mode = data["reply_mode"]
                     if self.payloads.get(mode) != raw[1:-1]:
                         self.changed_at = t
@@ -493,38 +533,24 @@ class Window(tk.Tk):
         w, h = c.winfo_width(), c.winfo_height()
         if min(w, h) < 5:
             return
-        key = w, h, mask, self.font_size
+        left, cell = self.force.finger_layout
+        key = w, h, mask, self.font_size, left, cell
         if key == self.status_layout:
             return
         self.status_layout = key
         c.delete("all")
-        cell = w / 7
-        normal, bold = self.bit_name, self.bit_state
-
-        def fit(*choices):
-            return next(
-                (text for text in choices if normal.measure(text) <= cell - 4),
-                choices[-1],
-            )
-
-        def pair(i, top, bottom, color):
-            x = (i + 0.5) * cell
-            if i:
-                c.create_line(i * cell, 3, i * cell, h - 3, fill="#31465d")
-            c.create_text(x, h * 0.27, text=top, font=normal, fill=MUTED)
-            c.create_text(x, h * 0.73, text=bottom, font=bold, fill=color)
-
-        pair(
-            0,
-            fit("Torque limit", "Limits"),
-            "—" if mask is None else f"0x{mask:02X}",
-            TEXT,
-        )
-        for bit, name, value, state in status_fields(mask):
-            short = name.replace("Thumb F", "Flex").replace("Thumb R", "Rot")
-            label = fit(f"b{bit} {name}", f"b{bit} {short}", f"{bit} {short}")
-            color = MUTED if value is None else WARN if value else TEAL
-            pair(bit + 1, label, ("—" if value is None else f"{value} {state}"), color)
+        for bit, _, value, _ in status_fields(mask):
+            start = left + min(bit, 4) * cell + (cell / 2 if bit == 5 else 0)
+            width = cell if bit < 4 else cell / 2
+            if bit:
+                c.create_line(start, 2, start, h - 2, fill="#31465d")
+            digit = "—" if value is None else str(value)
+            prefix = ("", "", "", "", "F ", "R ")[bit]
+            if value:
+                c.create_rectangle(start + 1, 0, start + width - 1, h,
+                                   fill="#532d23", outline="")
+            c.create_text(start + width / 2, h / 2, text=prefix + digit,
+                          font=self.bit_state, fill=MUTED if value is None else WARN if value else TEAL)
 
     def table(self, now):
         c = self.motors
@@ -579,7 +605,7 @@ class Window(tk.Tk):
             c.delete("all")
             self.motor_slots = slots = [7, 7, 5, 7, 7, 6, 3]
             row = h / 7
-            for px in range(min(self.font_size + 2, int(row * 0.58)), 6, -1):
+            for px in range(min(round(self.font_size * 0.85), int(row * 0.52)), 6, -1):
                 self.motor_font.configure(size=-px)
                 digit = self.motor_font.measure("0")
                 if digit * (sum(slots) + 6) + 12 <= w:
@@ -749,7 +775,8 @@ class Window(tk.Tk):
             if now - self.seen.get("fsr_adc", -1) < 0.5
             else None
         )
-        levels = physical_values(arrow_levels(adc, self.mean))
+        signed = physical_values(signed_levels(adc, self.mean, self.display_gain))
+        levels = None if signed is None else [None if x is None else max(0, x) for x in signed]
         if "position_deg" in self.values:
             self.pose.update_pose(self.values["position_deg"], bool(fresh), levels)
         if not self.pre_done:
@@ -758,14 +785,21 @@ class Window(tk.Tk):
             self.state_label.config(
                 text="Display decoder stopped · see gui_errors.log", fg=WARN
             )
-        self.force.draw_heat(levels, physical_values(adc))
+        self.force.draw_heat(levels, physical_values(adc), signed)
         self.totals.config(text=f"TX {self.tx:,}    RX {self.rx:,}")
         self.sent_label.config(text=self.sent or "Waiting for commands")
         self.table(now)
-        suspected = 0 if repeating else possible_stalls(self.scope, now)
+        limited = self.values.get("status_byte", 0) & 63
+        suspected = 0 if repeating else possible_stalls(self.scope, now, limited)
         if suspected != self.last_mask:
             self.stats["stalls"].append(
                 {"monotonic_ns": time.monotonic_ns(), "mask": suspected}
+            )
+            mask = suspected or self.last_mask
+            digits = ", ".join(name for j, name in enumerate(NAMES) if mask & (1 << j))
+            self.stall_label.config(
+                text=("Possible stall · " if suspected else "Last suspected · ") + digits + "    ",
+                fg="#ff958c" if suspected else MUTED,
             )
             self.last_mask = suspected
         # Skip identical idle frames, but let stale traces scroll out of view.

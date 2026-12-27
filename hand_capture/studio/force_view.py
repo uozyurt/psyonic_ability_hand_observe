@@ -23,10 +23,30 @@ def adc_color(level):
     )
 
 
+def touch_border(level):
+    """Steep near zero, with diminishing returns as pressure rises."""
+    x = max(0., min(1., level or 0.))
+    if x == 0:
+        return ""
+    strength = math.sqrt(x)
+    return "#%02x%02x%02x" % tuple(
+        round(a + strength * (b - a)) for a, b in zip((65, 41, 54), (255, 49, 56))
+    )
+
+
+def percent_text(level):
+    if level is None:
+        return "—"
+    # Keep small changes legible without displaying negative zero.
+    pct = round(level * 100, 1)
+    return f"{pct:.1f}%" if 0 < abs(pct) < 10 else f"{int(round(pct))}%"
+
+
 class ForceView(ttk.Frame):
     def __init__(self, parent, fonts, model):
         super().__init__(parent)
         self.fonts = fonts
+        self.finger_layout = (3, 1)
         self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda event: self.invalidate())
@@ -56,7 +76,7 @@ class ForceView(ttk.Frame):
         # whole font set at every candidate pixel size can stall Xft on HiDPI.
         base = abs(number.cget("size"))
         site_em = label.measure("Front") / abs(label.cget("size"))
-        digit_em = number.measure("4095") / base
+        digit_em = number.measure("4095 -100%") / base
         size = min(base, int((height - 10) / 9))
         for px in range(max(8, size), 7, -1):
             site_px = max(8, round(px * .85))
@@ -64,7 +84,7 @@ class ForceView(ttk.Frame):
             legend = key_width if shared else 0
             cell = (width - legend) / 5
             free = cell - math.ceil(digit_em * px) - 4 - 3 * pad - (0 if shared else key_width)
-            if free >= .40 * cell:
+            if free >= .32 * cell:
                 break
         if px != base:
             number = number.copy()
@@ -96,7 +116,7 @@ class ForceView(ttk.Frame):
         )
         return self._side_layout
 
-    def draw_heat(self, levels, readings):
+    def draw_heat(self, levels, readings, signed=None):
         c = self.canvas
         w, h = c.winfo_width(), c.winfo_height()
         if min(w, h) < 5:
@@ -121,6 +141,8 @@ class ForceView(ttk.Frame):
             iw = max(
                 3, int(min(cell * 0.78, max(4, h - line * 2 - readings_h) * 500 / 850))
             )
+        self.finger_layout = (margin + legend, cell)
+        pct_width = mono.measure(" -100%") if side else 0
         ih = max(4, round(iw * 850 / 500))
         signature = (w, h, line, iw, side)
         if signature != self.cache:
@@ -227,6 +249,13 @@ class ForceView(ttk.Frame):
                                 < cell
                                 else None
                             )
+                        percent = border = None
+                        if side:
+                            border = c.create_rectangle(
+                                x + iw + 1, cy - stride * .46, right - 2, cy + stride * .46,
+                                outline="", width=max(1, round(stride / 22)),
+                            )
+                            percent = c.create_text(right - pad, cy, anchor="e", fill=TEXT, font=mono)
                         if sx is not None:
                             c.create_text(
                                 sx,
@@ -237,13 +266,13 @@ class ForceView(ttk.Frame):
                                 font=small,
                             )
                         item = c.create_text(
-                            right - (pad if side else 8),
+                            right - (pad if side else 8) - pct_width,
                             cy,
                             anchor="e",
                             fill=TEXT,
                             font=mono,
                         )
-                        self.value_items.append((6 * f + site, item))
+                        self.value_items.append((6 * f + site, item, percent, border))
             self.arrow_levels = [-2] * len(self.arrows)
             self.cache = signature
         values = levels or [None] * 30
@@ -329,7 +358,12 @@ class ForceView(ttk.Frame):
                     self.arrow_shadows[i],
                     arrowshape=(head + 2, (head + 2) * 1.35, head * 0.48 + 1),
                 )
-        for index, item in self.value_items:
+        for index, item, percent, border in self.value_items:
+            if percent is not None:
+                level = signed[index] if signed is not None else None
+                color = "#79bdff" if level is not None and level < 0 else TEXT
+                c.itemconfigure(percent, text=percent_text(level), fill=color)
+                c.itemconfigure(border, outline=touch_border(level))
             value = readings[index] if readings is not None else None
             c.itemconfigure(
                 item,

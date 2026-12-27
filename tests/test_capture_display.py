@@ -9,12 +9,13 @@ from hand_capture.window import (
     Scope,
     Window,
     arrow_levels,
+    signed_levels,
     possible_stalls,
     status_fields,
 )
 
 # isort: split
-from hand_capture.studio.force_view import adc_color
+from hand_capture.studio.force_view import adc_color, percent_text, touch_border
 from hand_capture.studio.pose_view import render_pose
 
 
@@ -80,8 +81,10 @@ class CaptureDisplayTests(unittest.TestCase):
         means = [100 + i * 100 for i in range(30)]
         self.assertEqual(arrow_levels(means, means), [0] * 30)
         self.assertEqual(arrow_levels([v - 1 for v in means], means), [0] * 30)
-        halfway = [(v + 4096) // 2 for v in means]
+        halfway = [(v + 4095) / 2 for v in means]
         self.assertEqual(arrow_levels(halfway, means), [0.5] * 30)
+        self.assertEqual(arrow_levels([596, 4095], [96, 96], 8), [1, 1])
+        self.assertEqual(arrow_levels([97], [96], 8), [8 / 3999])
         self.assertEqual(arrow_levels([4096] * 30, means), [1] * 30)
         self.assertIsNone(arrow_levels(halfway, None))
         self.assertIsNone(arrow_levels(None, means))
@@ -96,6 +99,39 @@ class CaptureDisplayTests(unittest.TestCase):
         self.assertTrue((active != base).any())
         self.assertTrue((active[[0, -1], :] == [18, 30, 48]).all())
         self.assertTrue((active[:, [0, -1]] == [18, 30, 48]).all())
+
+    def test_signed_display_and_touch_contrast(self):
+        self.assertEqual(signed_levels([2095, 1095, 3095, 4095], [2095]*4),
+                         [0., -.5, .5, 1.])
+        self.assertEqual(signed_levels([100, 3500, 0, 4095], [2095, 2095, 33, 4095], 8),
+                         [-1., 1., None, None])
+        self.assertEqual([percent_text(x) for x in (None, -.0001, -.015, -1., 1.)],
+                         ["—", "0%", "-1.5%", "-100%", "100%"])
+        self.assertEqual(touch_border(-.2), "")
+        red = [int(touch_border(x)[1:3],16) for x in (.01, .10, .91, 1.)]
+        self.assertGreater(red[1]-red[0], red[3]-red[2])
+
+    def test_six_aligned_one_line_flags(self):
+        window = MagicMock(status_layout=None)
+        window.force.finger_layout = (20, 100)
+        window.status.winfo_width.return_value = 520
+        window.status.winfo_height.return_value = 20
+        Window.draw_status(window, 0xff)
+        cells = window.status.create_text.call_args_list
+        self.assertEqual([c.args for c in cells], [(x,10) for x in (70,170,270,370,445,495)])
+        self.assertEqual([c.kwargs['text'] for c in cells], ['1']*4+['F 1','R 1'])
+
+    def test_torque_stall_with_missing_current(self):
+        scope = Scope()
+        refs = np.full((3,4,6), np.nan)
+        refs[2,2] = [0,0,0,0,50,0]
+        scope.refs.append(refs)
+        scope.sent.append(0.)
+        for i in range(40):
+            scope.add(dict(monotonic_ns=i*10000000,position_deg=[40]*6),0)
+        self.assertEqual(possible_stalls(scope,.4,0x3f),16)
+        self.assertEqual(possible_stalls(scope,.4,0),0)
+        self.assertEqual(possible_stalls(scope,.6,0x3f),0)
 
     def test_status_byte(self):
         bits = list(status_fields(0x95))
@@ -130,8 +166,20 @@ class CaptureDisplayTests(unittest.TestCase):
         for sample in scope.data:
             sample[2] = 5.0
         self.assertEqual(possible_stalls(scope, 0.61), 0)
+        self.assertEqual(possible_stalls(scope, 0.61, limited=2), 2)
+        self.assertEqual(possible_stalls(scope, 0.8, limited=2), 0)
         target[2, 0] = np.nan
         self.assertEqual(possible_stalls(scope, 0.61), 0)
+
+    def test_passive_display_zero_frozen_until_reset(self):
+        view = MagicMock(mean=None, zero_samples=[], stats={})
+        for t in (1.0, 1.2, 1.41, 1.6):
+            Window.sample_zero(view, [100, 0] if t < 1.5 else [3000, 0], t)
+        self.assertEqual(view.mean, [100, None])
+        self.assertGreater(arrow_levels([3000, 0], view.mean)[0], 0.7)
+        Window.zero_display(view)
+        self.assertIsNone(view.mean)
+        self.assertEqual(view.zero_samples, [])
 
     def test_loaded_ramp_requires_a_plateau(self):
         scope = Scope()
